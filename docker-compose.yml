@@ -1,0 +1,18 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: readingroom
+      POSTGRES_USER: readingroom
+      POSTGRES_PASSWORD: readingroom
+    ports:
+      - "5432:5432"
+    volumes:
+      - readingroom_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U readingroom -d readingroom"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  readingroom_data:
