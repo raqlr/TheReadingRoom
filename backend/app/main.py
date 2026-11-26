@@ -93,6 +93,68 @@ def add_book_to_collection(collection_id: int, book_id: int, db: Session = Depen
         db.add(models.CollectionBook(collection_id=collection_id, book_id=book_id)); db.commit()
     return Response(status_code=204)
 
+@app.get("/api/dashboard/{year}")
+def dashboard(year: int, db: Session = Depends(get_db)):
+    year_condition = func.extract("year", models.ReadingSession.finished_on) == year
+    library_count = db.scalar(select(func.count(models.Book.id))) or 0
+    finished_count = db.scalar(
+        select(func.count(models.ReadingSession.id)).where(
+            models.ReadingSession.status == "read", year_condition
+        )
+    ) or 0
+    pages_read = db.scalar(
+        select(func.coalesce(func.sum(models.Book.page_count), 0))
+        .join(models.ReadingSession, models.ReadingSession.book_id == models.Book.id)
+        .where(models.ReadingSession.status == "read", year_condition)
+    ) or 0
+    average_rating = db.scalar(
+        select(func.avg(models.Review.rating)).where(models.Review.rating > 0)
+    )
+    reviews_count = db.scalar(select(func.count(models.Review.id))) or 0
+    quotes_count = db.scalar(select(func.count(models.Quote.id))) or 0
+    collections_count = db.scalar(select(func.count(models.Collection.id))) or 0
+    monthly_rows = db.execute(
+        select(
+            func.extract("month", models.ReadingSession.finished_on),
+            func.count(models.ReadingSession.id),
+            func.coalesce(func.sum(models.Book.page_count), 0),
+        )
+        .join(models.Book, models.Book.id == models.ReadingSession.book_id)
+        .where(models.ReadingSession.status == "read", year_condition)
+        .group_by(func.extract("month", models.ReadingSession.finished_on))
+    ).all()
+    month_map = {int(month): {"month": int(month), "books": count, "pages": pages} for month, count, pages in monthly_rows}
+    monthly = [month_map.get(month, {"month": month, "books": 0, "pages": 0}) for month in range(1, 13)]
+    book_options = (
+        selectinload(models.Book.sessions),
+        selectinload(models.Book.reviews),
+        selectinload(models.Book.quotes),
+    )
+    currently_reading = db.scalars(
+        select(models.Book)
+        .where(models.Book.sessions.any(models.ReadingSession.status == "reading"))
+        .options(*book_options)
+        .order_by(models.Book.created_at.desc())
+        .limit(5)
+    ).unique().all()
+    recently_added = db.scalars(
+        select(models.Book).options(*book_options)
+        .order_by(models.Book.created_at.desc()).limit(6)
+    ).unique().all()
+    return {
+        "year": year,
+        "library_count": library_count,
+        "books_finished": finished_count,
+        "pages_read": pages_read,
+        "average_rating": round(float(average_rating), 1) if average_rating is not None else 0,
+        "reviews_count": reviews_count,
+        "quotes_count": quotes_count,
+        "collections_count": collections_count,
+        "monthly": monthly,
+        "currently_reading": [schemas.BookDetail.model_validate(book) for book in currently_reading],
+        "recently_added": [schemas.BookDetail.model_validate(book) for book in recently_added],
+    }
+
 @app.get("/api/insights/{year}")
 def yearly_insights(year: int, db: Session = Depends(get_db)):
     rows = db.execute(select(func.extract("month", models.ReadingSession.finished_on), func.count(models.ReadingSession.id), func.coalesce(func.sum(models.Book.page_count), 0)).join(models.Book).where(models.ReadingSession.status == "read", func.extract("year", models.ReadingSession.finished_on) == year).group_by(func.extract("month", models.ReadingSession.finished_on))).all()
